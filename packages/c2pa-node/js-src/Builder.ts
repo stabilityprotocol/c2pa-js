@@ -24,6 +24,7 @@ import type {
   C2paSettings,
   CallbackSignerInterface,
   ClaimVersion,
+  DataHash,
   DestinationAsset,
   FileAsset,
   IdentityAssertionSignerInterface,
@@ -35,6 +36,27 @@ import type {
   NeonBuilderHandle,
 } from "./types.d.ts";
 import { IdentityAssertionSigner } from "./IdentityAssertion.js";
+
+// The Rust `DataHash` serde struct expects `hash`/`pad` as byte arrays.
+// `pad` is required on the Rust side, so default it to an empty array when the
+// caller omits it.
+function bytesToNumberArray(
+  input: Buffer | Uint8Array | number[] | undefined,
+): number[] {
+  if (input === undefined) return [];
+  if (Array.isArray(input)) return input;
+  return Array.from(input);
+}
+
+function serializeDataHash(dataHash: DataHash): string {
+  return JSON.stringify({
+    name: dataHash.name,
+    alg: dataHash.alg,
+    hash: bytesToNumberArray(dataHash.hash),
+    pad: bytesToNumberArray(dataHash.pad),
+    exclusions: dataHash.exclusions,
+  });
+}
 
 export class Builder implements BuilderInterface {
   constructor(private builder: NeonBuilderHandle) {}
@@ -244,6 +266,32 @@ export class Builder implements BuilderInterface {
       .catch((error: Error) => {
         throw error;
       });
+  }
+
+  signDataHashedEmbeddable(
+    signer: LocalSignerInterface,
+    dataHash: DataHash,
+    format: string,
+  ): Buffer {
+    return getNeonBinary().builderSignDataHashedEmbeddable.call(
+      this.builder,
+      signer.getHandle(),
+      serializeDataHash(dataHash),
+      format,
+    );
+  }
+
+  async signDataHashedEmbeddableAsync(
+    signer: CallbackSignerInterface,
+    dataHash: DataHash,
+    format: string,
+  ): Promise<Buffer> {
+    return getNeonBinary().builderSignDataHashedEmbeddableAsync.call(
+      this.builder,
+      signer.getHandle(),
+      serializeDataHash(dataHash),
+      format,
+    );
   }
 
   getManifestDefinition(): Manifest {

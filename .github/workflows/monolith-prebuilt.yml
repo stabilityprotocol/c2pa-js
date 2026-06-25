@@ -1,0 +1,177 @@
+name: monolith-prebuilt
+
+# Builds the @contentauth/c2pa-node native binary (with the Monolith
+# hash-embeddable-signing port) for the Linux targets the ucfr-api Docker image
+# runs on, plus the platform-independent TS dist for c2pa-node and c2pa-types,
+# and publishes them as assets on a rolling GitHub release. The ucfr-api repo
+# consumes these via portal: links (see scripts/fetch-c2pa-prebuilt.sh there).
+#
+# Triggered by workflow_dispatch or pushing the monolith-prebuilt-ci branch —
+# does NOT touch the upstream changesets/npm release flow on main.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish assets under
+        default: monolith-prebuilt
+        required: true
+  # Pushing the dedicated CI branch builds + publishes directly, so we never
+  # touch main (which would trigger the upstream changesets release flow).
+  push:
+    branches:
+      - monolith-prebuilt-ci
+
+concurrency: monolith-prebuilt-${{ github.ref }}
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Create rolling release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Recreate release at this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || 'monolith-prebuilt' }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          gh release delete "$TAG" --cleanup-tag --yes -R "$REPO" || true
+          gh release create "$TAG" \
+            --target "$SHA" \
+            -R "$REPO" \
+            -t "Monolith prebuilt c2pa-node ($SHA)" \
+            -n "Prebuilt @contentauth/c2pa-node native binaries + TS dist for ucfr-api. Built from $SHA."
+
+  linux-x64:
+    name: Build x86_64-unknown-linux-gnu + TS dist
+    needs: prepare
+    runs-on: ubuntu-24.04
+    env:
+      COREPACK_ENABLE_STRICT: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: tree:0
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.88.0
+          target: x86_64-unknown-linux-gnu
+
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: x86_64-unknown-linux-gnu
+
+      - name: Install Node dependencies (skip native build)
+        env:
+          SKIP_RUST_BUILD: 1
+        run: pnpm install --frozen-lockfile
+
+      - name: Build c2pa-types dist
+        run: pnpm --filter @contentauth/c2pa-types build
+
+      - name: Build c2pa-node (rust + ts)
+        working-directory: packages/c2pa-node
+        run: |
+          pnpm run build:rust
+          pnpm run build:ts
+
+      - name: Package assets
+        working-directory: packages/c2pa-node
+        run: |
+          # Per-target native binary (kept out of the pkg tarball below).
+          cp dist/index.node ../../index.node-x86_64-unknown-linux-gnu
+          # Package skeletons (package.json + platform-independent dist) so the
+          # consumer can reconstruct the portal targets without a git submodule
+          # checkout. index.node is excluded — it is fetched per target.
+          tar czf ../../c2pa-node-pkg.tar.gz --exclude='dist/index.node' package.json dist
+          tar czf ../../c2pa-types-pkg.tar.gz -C ../c2pa-types package.json dist
+
+      - name: Upload assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || 'monolith-prebuilt' }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release upload "$TAG" \
+            index.node-x86_64-unknown-linux-gnu \
+            c2pa-node-pkg.tar.gz \
+            c2pa-types-pkg.tar.gz \
+            --clobber -R "$REPO"
+
+  linux-arm64:
+    name: Build aarch64-unknown-linux-gnu
+    needs: prepare
+    runs-on: ubuntu-24.04
+    env:
+      COREPACK_ENABLE_STRICT: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: tree:0
+          fetch-depth: 0
+
+      - name: Install aarch64 cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.88.0
+          target: aarch64-unknown-linux-gnu
+
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: aarch64-unknown-linux-gnu
+
+      - name: Install Node dependencies (skip native build)
+        env:
+          SKIP_RUST_BUILD: 1
+        run: pnpm install --frozen-lockfile
+
+      - name: Build c2pa-node (rust, aarch64)
+        working-directory: packages/c2pa-node
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
+        run: pnpm run build:rust --target=aarch64-unknown-linux-gnu
+
+      - name: Package asset
+        working-directory: packages/c2pa-node
+        run: cp index.node ../../index.node-aarch64-unknown-linux-gnu
+
+      - name: Upload asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || 'monolith-prebuilt' }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release upload "$TAG" \
+            index.node-aarch64-unknown-linux-gnu \
+            --clobber -R "$REPO"

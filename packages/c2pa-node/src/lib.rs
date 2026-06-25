@@ -70,6 +70,14 @@ fn main(mut cx: ModuleContext) -> NeonResult<()> {
     )?;
     cx.export_function("builderSignAsync", neon_builder::NeonBuilder::sign_async)?;
     cx.export_function(
+        "builderSignDataHashedEmbeddable",
+        neon_builder::NeonBuilder::sign_data_hashed_embeddable,
+    )?;
+    cx.export_function(
+        "builderSignDataHashedEmbeddableAsync",
+        neon_builder::NeonBuilder::sign_data_hashed_embeddable_async,
+    )?;
+    cx.export_function(
         "builderIdentitySignAsync",
         neon_builder::NeonBuilder::identity_sign_async,
     )?;
